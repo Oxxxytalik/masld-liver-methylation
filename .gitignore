@@ -1,0 +1,20 @@
+# Data and results are produced by the pipeline and never committed
+data/
+results/
+
+# R session files
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+
+# renv: keep the lockfile, ignore the local package library
+renv/library/
+renv/local/
+renv/staging/
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+*.swp
+~$*
