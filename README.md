@@ -92,7 +92,7 @@ Rscript run_all.R 04 06          # steps 04 to 06
 
 Every step reads its inputs from `data/intermediate/` and can also be run on its
 own, for example `Rscript scripts/04_qc_methylation.R`. The header of each
-script lists its inputs and outputs.
+script briefly describes the analyses used and the expected outputs.
 
 ## Tests
 
