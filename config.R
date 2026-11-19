@@ -1,0 +1,169 @@
+# =============================================================================
+# config.R
+#
+# Purpose
+#   Single place for every path, dataset accession and analysis parameter.
+#   Every script starts with `source("config.R")`, so nothing is hard-coded
+#   anywhere else. Changing a value here is the only supported way to change
+#   the behaviour of the pipeline.
+#
+# Usage
+#   Run R with the repository root as the working directory, then
+#   `source("config.R")`. The file defines objects, creates the local output
+#   folders and loads the shared functions from R/. It downloads nothing and
+#   runs no analysis.
+#
+# Rule
+#   Parameters are fixed BEFORE the corresponding analysis is run. A later
+#   change must be recorded in docs/decision_log.csv with its reason.
+# =============================================================================
+
+# ---- 1. Paths ----------------------------------------------------------------
+# All paths are built from the repository root, so the code runs unchanged on
+# any machine. No absolute paths are allowed in the scripts.
+
+PROJECT_DIR <- normalizePath(".", winslash = "/", mustWork = TRUE)
+if (!file.exists(file.path(PROJECT_DIR, "config.R"))) {
+  stop("The working directory must be the repository root (the folder that ",
+       "contains config.R). Current directory: ", PROJECT_DIR)
+}
+
+DIRS <- list(
+  raw     = file.path(PROJECT_DIR, "data", "raw"),           # files downloaded from GEO, never edited
+  meta    = file.path(PROJECT_DIR, "data", "raw", "meta"),   # cached GEO sample annotation (small text files)
+  interim = file.path(PROJECT_DIR, "data", "intermediate"),  # processed objects (.rds) passed between steps
+  tables  = file.path(PROJECT_DIR, "results", "tables"),     # result tables (.csv)
+  figures = file.path(PROJECT_DIR, "results", "figures"),    # figures
+  logs    = file.path(PROJECT_DIR, "results", "logs"),       # run logs, automatic decisions, session information
+  docs    = file.path(PROJECT_DIR, "docs")                   # design decision log (tracked by git)
+)
+# data/ and results/ are ignored by git (see .gitignore) and created locally.
+for (d in DIRS) dir.create(d, showWarnings = FALSE, recursive = TRUE)
+
+# Two logs with different roles:
+#   DECISION_LOG  design decisions written by a person, tracked by git
+#   RUN_DECISIONS data-driven decisions written by the pipeline while it runs
+#                 (for example, which samples were excluded and why); rebuilt
+#                 on every run, therefore kept with the results, not in git
+DECISION_LOG  <- file.path(DIRS$docs, "decision_log.csv")
+RUN_DECISIONS <- file.path(DIRS$logs, "run_decisions.csv")
+KEY_NUMBERS   <- file.path(DIRS$tables, "key_numbers.csv")   # numbers quoted in the thesis text
+
+# ---- 2. Datasets ---------------------------------------------------------------
+# Two cohorts, both from GEO. Raw IDAT files were not deposited for either
+# cohort, so methylation is read from the deposited signal-intensity tables.
+#
+#   Discovery   : SuperSeries GSE61256 (lean controls, healthy obese, NAFLD,
+#                 NASH, and PBC/PSC as a non-metabolic liver disease contrast)
+#   Replication : HEPADIP (bariatric patients and controls; a subset has liver
+#                 biopsies before and after surgery)
+#
+# The list names (disc_liver, repl_liver, ...) are the dataset keys used in
+# file names throughout the pipeline, e.g. data/intermediate/qc_disc_liver.rds.
+
+# DNA methylation, Illumina HumanMethylation450. `file` is the supplementary
+# file that holds methylated/unmethylated intensities and detection p-values.
+METH <- list(
+  disc_liver = list(
+    accession = "GSE61258", cohort = "discovery", tissue = "liver",
+    file = "GSE61258_datSignalAndBFinalLiver.csv.gz"),
+  disc_adipose = list(   # adipose tissue of HEPADIP patients, deposited in the GSE61256 SuperSeries
+    accession = "GSE61257", cohort = "discovery", tissue = "adipose",
+    file = "GSE61257_datSignalAndBAdipose.csv.gz"),
+  disc_muscle = list(    # skeletal muscle of HEPADIP patients, same SuperSeries
+    accession = "GSE61259", cohort = "discovery", tissue = "muscle",
+    file = "GSE61259_datSignalAndBMuscle.csv.gz"),
+  repl_liver = list(
+    accession = "GSE48325", cohort = "replication", tissue = "liver",
+    file = "GSE48325_signal_intensities.txt.gz")
+)
+
+# Gene expression, Affymetrix Human Gene 1.1 ST in both cohorts. Raw CEL files
+# are available, which allows joint normalization of the two cohorts.
+EXPR <- list(
+  disc_liver = list(accession = "GSE61260", cohort = "discovery",   tissue = "liver"),
+  repl_liver = list(accession = "GSE48452", cohort = "replication", tissue = "liver")
+)
+
+# Series whose sample annotation (phenotypes) is needed.
+META_SERIES <- unique(c(
+  vapply(METH, function(x) x$accession, character(1)),
+  vapply(EXPR, function(x) x$accession, character(1))
+))
+
+# Diagnosis labels used everywhere after step 02. The two cohorts and the
+# methylation and expression series spell the groups differently; step 02 maps
+# all spellings to this vocabulary. "NAFLD" denotes steatosis without NASH.
+STATUS_LEVELS <- c("Control", "HealthyObese", "NAFLD", "NASH", "PBC", "PSC", "Unknown")
+
+# ---- 3. Parameters --------------------------------------------------------------
+PARAMS <- list(
+
+  # Reproducibility: one seed for every step that uses random numbers
+  # (surrogate variable analysis, permutations, bootstrap, random subsets in plots).
+  seed = 20261112,
+
+  # -- Reading the signal tables --
+  match_tol = 2e-3,    # columns of a signal table are matched to GEO samples by value:
+                       # beta computed from the intensities must agree with the beta GEO
+                       # displays for the same sample within this tolerance on every
+                       # probe checked, and for exactly one column
+
+  # -- Methylation quality control --
+  detp_cut    = 0.01,  # a probe "fails" in a sample when its detection p-value exceeds 0.01
+  sample_fail = 0.05,  # a sample is removed when more than 5% of its probes fail
+  probe_fail  = 0.05,  # a probe is removed when it fails in more than 5% of samples
+  intensity_mad = 3,   # a sample is removed when its median signal intensity lies more than
+                       # 3 median absolute deviations below the median of its dataset
+  maf_cut     = 0.05,  # probes with a SNP (minor allele frequency >= 5%) at the CpG or
+                       # at the single-base extension site are removed: the genotype,
+                       # not methylation, would drive the signal
+  remove_cross_reactive = TRUE,  # remove probes that hybridize to several genomic locations
+                                 # (list of Chen et al. 2013, taken from the DMRcate package)
+  sex_cutoff  = -2,    # predicted female when median log2 intensity on chrY minus chrX is
+                       # below -2 (the minfi convention); mismatches with recorded sex are removed
+  norm_method = "dasen",  # between-sample normalization from the wateRmelon package.
+                          # "quantile_by_type" is a simplified stand-in without background
+                          # adjustment, meant only for tests on machines without wateRmelon.
+
+  # -- Sample identity --
+  identity_r = 0.9,    # two samples are the same person when the correlation of their 65
+                       # SNP ("rs") probes exceeds 0.9; unrelated people stay below 0.6
+  tissue_pca_n_cpg = 10000,  # most variable CpGs used for the tissue principal-component analysis
+  tissue_pca_n_pc  = 5,      # principal components used to measure distances between tissues
+  liver_ratio_max  = 0.5,    # a "liver" sample is removed when, in tissue principal-component
+                             # space, it lies closer to the adipose centroid than to the liver one
+                             # (distance ratio d_liver / (d_liver + d_adipose) above 0.5)
+
+  # -- Linking methylation and expression samples in the replication cohort --
+  # The two HEPADIP series share no sample identifier. Samples are linked when
+  # diagnosis group matches and age and BMI agree within these tolerances; sex
+  # is deliberately left out and used afterwards as an independent check.
+  age_tol = 1,     # years
+  bmi_tol = 0.5,   # kg/m^2
+
+  # -- Cell-type deconvolution --
+  episcore_weight_min = 0.4,   # marker genes of the EpiSCORE liver reference with a weight
+                               # (informativeness) above 0.4 enter the regression; package default
+  deconv_maxit        = 200,   # maximum iterations of the robust regression
+  # Marker genes used to check estimated fractions against expression measured
+  # in the same people (Entrez gene identifiers).
+  marker_genes = c(ALB = "213",      # albumin: hepatocytes
+                   PTPRC = "5788",   # CD45: all immune cells
+                   COL1A1 = "1277"), # collagen I: activated stellate cells / fibroblasts
+
+  # -- Association testing (used from Aim 1 onwards) --
+  fdr           = 0.05,     # Benjamini-Hochberg false discovery rate
+  ewas_p        = 2.4e-7,   # epigenome-wide significance threshold for the 450K array
+  n_var_sva     = 50000,    # most variable CpGs used to estimate surrogate variables
+  eqtm_window   = 5e5       # cis window: genes with a transcription start site within
+                            # +/- 500 kb of the CpG
+)
+
+set.seed(PARAMS$seed)
+
+# ---- 4. Shared functions -------------------------------------------------------
+# Loaded last, because the functions use the objects defined above.
+for (f in c("fn_utils.R", "fn_methylation.R", "fn_expression.R", "fn_deconvolution.R")) {
+  source(file.path(PROJECT_DIR, "R", f))
+}
