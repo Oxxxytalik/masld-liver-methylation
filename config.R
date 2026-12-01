@@ -134,6 +134,8 @@ PARAMS <- list(
   liver_ratio_max  = 0.5,    # a "liver" sample is removed when, in tissue principal-component
                              # space, it lies closer to the adipose centroid than to the liver one
                              # (distance ratio d_liver / (d_liver + d_adipose) above 0.5)
+  identity_age_tol = 2,      # liver samples of one genotype in one cohort are the same person only
+                             # when sex and diagnosis agree and ages differ by at most 2 years
 
   # -- Linking methylation and expression samples in the replication cohort --
   # The two HEPADIP series share no sample identifier. Samples are linked when
@@ -151,19 +153,84 @@ PARAMS <- list(
   marker_genes = c(ALB = "213",      # albumin: hepatocytes
                    PTPRC = "5788",   # CD45: all immune cells
                    COL1A1 = "1277"), # collagen I: activated stellate cells / fibroblasts
+  # Hepatocyte panel for step 08: ALB alone is near its ceiling in every liver
+  # and barely varies with the hepatocyte share. These genes are expressed
+  # almost only by hepatocytes (plasma proteins and hepatocyte enzymes); their
+  # averaged z-scores follow the share of hepatocytes more closely. Symbols are
+  # matched to the expression array in step 08.
+  hepatocyte_panel = c("ALB", "APOA1", "APOA2", "APOC3", "APOH", "TF", "HP", "FGA", "FGB", "FGG",
+                       "SERPINA1", "TTR", "AHSG", "RBP4", "CYP2E1", "CYP3A4", "ALDOB"),
 
   # -- Association testing (used from Aim 1 onwards) --
   fdr           = 0.05,     # Benjamini-Hochberg false discovery rate
   ewas_p        = 2.4e-7,   # epigenome-wide significance threshold for the 450K array
   n_var_sva     = 50000,    # most variable CpGs used to estimate surrogate variables
-  eqtm_window   = 5e5       # cis window: genes with a transcription start site within
+  eqtm_window   = 5e5,      # cis window: genes with a transcription start site within
                             # +/- 500 kb of the CpG
+
+  # -- Aim 1: model (step 09) --
+  aim1_exposures  = c("nas", "masld"),   # NAFLD activity score (pre-specified primary); NAFLD/NASH
+                                         # vs lean controls + healthy obese
+  # Two model specifications are carried through the funnel (decision log, 2026-11-23 to
+  # 2026-12-01):
+  #   primary  age, sex, BMI, EpiSCORE hepatocyte and immune fractions, up to 3 surrogate
+  #            variables (SVs). Pre-specified; it finds nothing and is reported as the
+  #            reference null result.
+  #   no_bmi   the same without BMI and without SVs: the model of the Aim 1 result.
+  # Step 11 sets out why no_bmi is the working model (evidence table).
+  # Hep: EpiSCORE hepatocytes; Immune: Kupffer + lymphocytes (step 08).
+  # Fibrosis is part of the disease, not adjusted for.
+  aim1_models = list(
+    primary = list(covariates = c("age", "sex", "bmi", "Hep", "Immune"), sva = TRUE),
+    no_bmi  = list(covariates = c("age", "sex", "Hep", "Immune"), sva = FALSE)),
+  # Model ladder (step 09; read in step 10): one adjustment added at a time, to show
+  # where the association shared by the two cohorts disappears. Rungs that equal a
+  # funnel model reuse its fit (no_bmi = age + sex + cells; primary = + BMI + SVs).
+  aim1_ladder = list(
+    age_sex    = list(covariates = c("age", "sex"), sva = FALSE),
+    plus_bmi   = list(covariates = c("age", "sex", "bmi", "Hep", "Immune"), sva = FALSE),
+    no_bmi_sv  = list(covariates = c("age", "sex", "Hep", "Immune"), sva = TRUE)),
+  # Main result: design C (HEPADIP without operated people discovers, GSE61256 replicates),
+  # model no_bmi, both exposures; design D (meta-analysis) supports it.
+  aim1_main = list(design = "C", model = "no_bmi"),
+  aim1_sv_max  = 3,       # at most 3: each costs a degree of freedom in sets of 30-60 samples
+  aim1_disc_p  = 1e-4,    # two-stage selection: discovery candidates at p < 1e-4 ...
+  aim1_rep_fdr = 0.05,    # ... replicated when FDR < 0.05 (one-sided, same direction) within them
+  aim1_rep_p   = 0.05,    # nominal replication (p < 0.05, same sign), compared with chance
+  aim1_het_p   = 0.05,    # meta-analysis: a hit is consistent when Cochran's Q p exceeds 0.05
+                          # and both cohorts agree in sign
+
+  # -- Aim 2: reversibility funnel (step 11) --
+  rev_min_gap = 0.01,     # smallest difference between patients before surgery and lean
+                          # controls (beta scale) that counts as a disease gap
+  rev_full    = 0.5,      # recovered fraction that counts as substantial recovery
+  rev_conf    = 0.95,     # confidence level of the recovered-fraction interval
+  rev_boot    = 2000      # bootstrap replicates for that interval
+)
+
+# ---- 3b. Aim 1 designs ---------------------------------------------------------------
+# Two designs (decision log, 2026-12-01): C is the main result, D supports it.
+# Neither uses the 22 operated people to select CpGs, so their recovery after
+# surgery is free of regression to the mean.
+# An analysis SET is a group of samples fitted once; a DESIGN combines sets.
+#   disc_all    every usable cross-sectional sample of GSE61256
+#   repl_nonop  HEPADIP without the 22 people who have a biopsy pair (Aim 2)
+AIM1_SETS <- list(
+  disc_all    = list(cohort = "discovery",   subset = "all"),
+  repl_nonop  = list(cohort = "replication", subset = "non_operated")
+)
+AIM1_DESIGNS <- list(
+  C = list(type = "replication", discovery = "repl_nonop", replication = "disc_all",
+           label = "HEPADIP without operated discovery, GSE61256 replication"),
+  D = list(type = "meta", sets = c("disc_all", "repl_nonop"),
+           label = "Meta-analysis GSE61256 + HEPADIP without operated")
 )
 
 set.seed(PARAMS$seed)
 
 # ---- 4. Shared functions -------------------------------------------------------
 # Loaded last, because the functions use the objects defined above.
-for (f in c("fn_utils.R", "fn_methylation.R", "fn_expression.R", "fn_deconvolution.R")) {
+for (f in c("fn_utils.R", "fn_methylation.R", "fn_expression.R", "fn_deconvolution.R", "fn_ewas.R",
+            "fn_aim1.R")) {
   source(file.path(PROJECT_DIR, "R", f))
 }

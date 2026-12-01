@@ -1,4 +1,6 @@
 # =============================================================================
+# scripts/08_deconvolution.R
+#
 # Purpose
 #   Estimate cell-type proportions for every methylation sample and check
 #   that the estimates behave as cell-type proportions should. The fractions
@@ -6,14 +8,15 @@
 #   from a change within cells (see R/fn_deconvolution.R for the rationale
 #   and the two references).
 #
-# Checks 
+# Checks (positive and negative controls)
 #   1. Coverage: how many reference marker genes / CpGs survive our probe
 #      filtering. A reference that is mostly filtered out cannot be trusted.
 #   2. Wrong tissue: adipose and muscle samples run through the LIVER
 #      reference must get a low hepatocyte fraction.
 #   3. Expression: in people with both data types, each fraction must rise
 #      with the expression of a gene specific to that cell type
-#      (hepatocytes ~ ALB, immune cells ~ PTPRC, fibroblasts ~ COL1A1).
+#      (hepatocytes ~ ALB and a 17-gene hepatocyte panel, immune cells ~ PTPRC,
+#      fibroblasts ~ COL1A1).
 #   4. Agreement of the two references where they overlap in meaning
 #      (hepatocytes ~ epithelial, Kupffer + lymphocytes ~ immune).
 #   5. Biology: fractions by diagnosis and with NAS, and their change after
@@ -22,6 +25,19 @@
 #
 # Which fractions enter the models of Aim 1 is decided there, from the tables
 # written here, and recorded in docs/decision_log.csv before the models run.
+#
+# Input   data/intermediate/qc_<dataset>.rds        (step 04)
+#         data/intermediate/samples_final.rds       (step 07)
+#         data/intermediate/expr_liver.rds          (step 05)
+# Output  data/intermediate/cell_fractions.rds      data frame, one row per methylation sample
+#         results/tables/cell_fractions.csv
+#         results/tables/deconv_coverage.csv        reference coverage per dataset
+#         results/tables/deconv_validation.csv      fraction vs marker-gene expression
+#         results/tables/deconv_by_status.csv       median fraction per diagnosis and cohort
+#         results/tables/deconv_nas.csv             correlation of each fraction with NAS
+#         results/tables/deconv_surgery_change.csv  paired change after surgery
+#         results/tables/deconv_correlations.csv    correlations among all fractions
+#         results/figures/deconv_by_status.png
 # =============================================================================
 
 source("config.R")
@@ -83,12 +99,17 @@ for (ti in names(hep_by_tissue)) {
 # ---- 3. Fractions against marker-gene expression ------------------------------------------------
 # Only usable liver samples with a linked expression sample; each cohort
 # separately, because the cohorts were hybridized separately.
+# Hepatocytes are checked against ALB and against a panel of hepatocyte genes
+# (config.R, hepatocyte_panel): ALB is near its ceiling in liver.
+panel_entrez <- stats::na.omit(expr$genes$entrez[match(PARAMS$hepatocyte_panel, expr$genes$symbol)])
+panel_name <- sprintf("hepatocyte panel (%d genes)", length(PARAMS$hepatocyte_panel))
 checks <- data.frame(
-  reference   = c("EpiSCORE", "EpiSCORE", "EpiSCORE", "EpiSCORE", "EpiDISH", "EpiDISH", "EpiDISH"),
-  fraction    = c("Hep", "Lym", "Kup", "Immune", "Epi", "IC", "Fib"),
-  gene_symbol = c("ALB", "PTPRC", "PTPRC", "PTPRC", "ALB", "PTPRC", "COL1A1"),
+  reference   = c("EpiSCORE", "EpiSCORE", "EpiSCORE", "EpiSCORE", "EpiSCORE", "EpiDISH", "EpiDISH", "EpiDISH", "EpiDISH"),
+  fraction    = c("Hep", "Hep", "Lym", "Kup", "Immune", "Epi", "Epi", "IC", "Fib"),
+  gene_symbol = c("ALB", panel_name, "PTPRC", "PTPRC", "PTPRC", "ALB", panel_name, "PTPRC", "COL1A1"),
   stringsAsFactors = FALSE)
-checks$entrez <- unname(PARAMS$marker_genes[checks$gene_symbol])
+checks$entrez <- ifelse(checks$gene_symbol == panel_name, paste(panel_entrez, collapse = ";"),
+                        unname(PARAMS$marker_genes[checks$gene_symbol]))
 usable <- final[final$exclude_reason == "" & !is.na(final$expr_gsm), ]
 validation <- do.call(rbind, lapply(unique(usable$cohort), function(co) {
   link <- data.frame(meth_gsm = usable$gsm[usable$cohort == co], expr_gsm = usable$expr_gsm[usable$cohort == co],
@@ -99,16 +120,19 @@ validation <- do.call(rbind, lapply(unique(usable$cohort), function(co) {
 validation$passed <- !is.na(validation$rho) & validation$rho > 0 & validation$p < 0.05
 write.csv(validation, file.path(DIRS$tables, "deconv_validation.csv"), row.names = FALSE)
 message("\nFractions against marker-gene expression (Spearman):")
-shown <- validation[, c("cohort", "reference", "fraction", "gene_symbol", "n", "rho", "p", "passed")]
+shown <- validation[, c("cohort", "reference", "fraction", "gene_symbol", "n_genes", "n", "rho", "p", "passed")]
 shown$rho <- round(shown$rho, 2)
 shown$p <- signif(shown$p, 2)
 print(shown, row.names = FALSE)
 for (i in seq_len(nrow(validation))) {
-  record_number("08", sprintf("validation_%s_%s_%s", validation$fraction[i], validation$gene_symbol[i], validation$cohort[i]),
+  record_number("08", sprintf("validation_%s_%s_%s", validation$fraction[i],
+                              gsub("[^A-Za-z0-9]+", "_", validation$gene_symbol[i]), validation$cohort[i]),
                 sprintf("rho = %.2f, p = %.2g, n = %d", validation$rho[i], validation$p[i], validation$n[i]),
                 "Spearman correlation of an estimated fraction with marker-gene expression in the same people")
 }
-failed <- unique(validation$fraction[!validation$passed])
+# A fraction is supported in a cohort when at least one of its checks passes.
+supported <- tapply(validation$passed, paste(validation$fraction, validation$cohort), any)
+failed <- unique(sub(" .*$", "", names(supported)[!supported]))
 if (length(failed)) {
   log_decision("08", paste0("fractions not supported by marker-gene expression in at least one cohort: ",
                             paste(failed, collapse = ", ")),

@@ -125,20 +125,24 @@ epidish_generic_fractions <- function(beta, tools, maxit = 200) {
 #' @param expr matrix genes (Entrez) x expression samples
 #' @param link data frame with columns meth_gsm, expr_gsm (same person)
 #' @param checks data frame with columns fraction, gene_symbol, entrez:
-#'   which fraction is expected to follow which gene
-#' @return `checks` with n, rho and p added; rows whose fraction or gene is
-#'   missing are returned with NA
+#'   which fraction is expected to follow which gene. `entrez` may list several
+#'   genes separated by ";" (a panel): their expression is z-scored per gene
+#'   and averaged, so no single gene dominates
+#' @return `checks` with n_genes (genes found), n, rho and p added; rows whose
+#'   fraction or genes are missing are returned with NA
 validate_fractions <- function(fractions, expr, link, checks) {
   link <- link[link$meth_gsm %in% fractions$gsm & link$expr_gsm %in% colnames(expr), , drop = FALSE]
   res <- lapply(seq_len(nrow(checks)), function(i) {
-    fr <- checks$fraction[i]; g <- checks$entrez[i]
-    if (!fr %in% names(fractions) || !g %in% rownames(expr) || nrow(link) < 10) {
-      return(data.frame(n = nrow(link), rho = NA_real_, p = NA_real_))
+    fr <- checks$fraction[i]
+    g <- intersect(strsplit(checks$entrez[i], ";")[[1]], rownames(expr))
+    if (!fr %in% names(fractions) || !length(g) || nrow(link) < 10) {
+      return(data.frame(n_genes = length(g), n = nrow(link), rho = NA_real_, p = NA_real_))
     }
     x <- fractions[[fr]][match(link$meth_gsm, fractions$gsm)]
-    y <- expr[g, link$expr_gsm]
+    e <- expr[g, link$expr_gsm, drop = FALSE]
+    y <- if (length(g) == 1) e[1, ] else colMeans(t(scale(t(e))), na.rm = TRUE)
     ct <- suppressWarnings(stats::cor.test(x, y, method = "spearman", exact = FALSE))
-    data.frame(n = sum(stats::complete.cases(x, y)), rho = unname(ct$estimate), p = ct$p.value)
+    data.frame(n_genes = length(g), n = sum(stats::complete.cases(x, y)), rho = unname(ct$estimate), p = ct$p.value)
   })
   cbind(checks, do.call(rbind, res))
 }

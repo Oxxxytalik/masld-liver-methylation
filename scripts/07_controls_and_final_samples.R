@@ -17,6 +17,35 @@
 #      separate in a principal-component analysis of methylation. A "liver"
 #      sample that sits closer to adipose tissue than to liver is not usable
 #      as liver and is removed.
+#   C. Identity. Within one cohort a person has a single biopsy (pairs before
+#      and after surgery aside). Liver samples that share a genotype but differ
+#      in sex, diagnosis or age (by more than identity_age_tol years) are
+#      mislabelled or mixed up: their annotation cannot be trusted and all of
+#      them are removed.
+#
+# Final sample table (liver, both cohorts), one row per GEO sample
+#   person               genetic individual (step 06), not the annotated subject
+#   status, nas, ...     phenotype; in the replication cohort NAS and fibrosis
+#                        come from the linked expression sample
+#   expr_gsm             expression sample of the same person and time point
+#   pair_id, pair_role   biopsy pair before/after surgery (replication)
+#   exclude_reason       why a sample is unusable (QC, tissue or identity), "" if usable
+#   use_cross_sectional  enters comparisons between people (Aim 1): usable,
+#                        not taken after surgery, one sample per person
+#   use_paired           enters the before/after comparison (Aim 2): both
+#                        members of the pair usable
+#
+# Input   data/intermediate/qc_<dataset>.rds     (step 04)
+#         data/intermediate/identity.rds         (step 06)
+#         data/intermediate/metadata.rds         (step 02)
+#         data/intermediate/expr_liver.rds       (step 05)
+# Output  data/intermediate/samples_final.rds
+#         results/tables/samples_final.csv
+#         results/tables/samples_final_counts.csv   group sizes per cohort
+#         results/tables/control_clock.csv
+#         results/tables/control_tissue_offcluster.csv
+#         results/tables/control_identity_conflicts.csv
+#         results/figures/control_clock.png, control_tissue_pca.png
 # =============================================================================
 
 source("config.R")
@@ -96,16 +125,15 @@ centre_liver <- colMeans(X[tissue == "liver", , drop = FALSE])
 centre_adipose <- colMeans(X[tissue == "adipose", , drop = FALSE])
 d_liver <- sqrt(colSums((t(X) - centre_liver)^2))
 d_adipose <- sqrt(colSums((t(X) - centre_adipose)^2))
+ratio <- d_liver / (d_liver + d_adipose)   # the decision uses the exact value, the table a rounded one
 tissue_check <- data.frame(gsm = colnames(B), tissue = tissue, predicted_tissue = predicted,
                            PC1 = round(X[, 1], 1), PC2 = round(X[, 2], 1),
-                           liver_distance_ratio = round(d_liver / (d_liver + d_adipose), 2),
-                           stringsAsFactors = FALSE)
-off_cluster <- tissue_check[tissue_check$tissue != tissue_check$predicted_tissue |
-                            (tissue_check$tissue == "liver" & tissue_check$liver_distance_ratio > PARAMS$liver_ratio_max), ]
+                           liver_distance_ratio = round(ratio, 3), stringsAsFactors = FALSE)
+too_adipose <- tissue == "liver" & ratio > PARAMS$liver_ratio_max
+off_cluster <- tissue_check[tissue_check$tissue != tissue_check$predicted_tissue | too_adipose, ]
 write.csv(off_cluster[order(-off_cluster$liver_distance_ratio), ],
           file.path(DIRS$tables, "control_tissue_offcluster.csv"), row.names = FALSE)
-not_liver <- tissue_check$gsm[tissue_check$tissue == "liver" &
-                              tissue_check$liver_distance_ratio > PARAMS$liver_ratio_max]
+not_liver <- tissue_check$gsm[too_adipose]
 message(sprintf("Tissue control: leave-one-out accuracy %.1f%%; liver samples closer to adipose than to liver: %d.",
                 100 * accuracy, length(not_liver)))
 record_number("07", "tissue_classification_accuracy", round(accuracy, 3),
@@ -184,9 +212,35 @@ if (nrow(pairs)) {
   final$pair_id[i_post] <- pairs$pair_id; final$pair_role[i_post] <- "after"
 }
 
-# Exclusions at sample level: quality control (step 04) and tissue (above).
+# Identity conflicts (control C): liver samples of one genetic individual in one
+# cohort, outside a biopsy pair, must agree in sex, diagnosis and age.
+single <- is.na(final$pair_id)
+groups <- split(which(single), paste(final$cohort[single], final$person[single]))
+conflict <- do.call(rbind, lapply(groups[lengths(groups) > 1], function(i) {
+  d <- final[i, ]
+  n_distinct <- function(x) length(unique(stats::na.omit(x)))
+  age_span <- if (all(is.na(d$age))) 0 else diff(range(d$age, na.rm = TRUE))
+  if (n_distinct(d$sex) <= 1 && n_distinct(d$status) <= 1 && age_span <= PARAMS$identity_age_tol) return(NULL)
+  data.frame(person = d$person[1], cohort = d$cohort[1], gsm = paste(d$gsm, collapse = "; "),
+             sex = paste(d$sex, collapse = "; "), age = paste(d$age, collapse = "; "),
+             bmi = paste(d$bmi, collapse = "; "), status = paste(d$status, collapse = "; "),
+             stringsAsFactors = FALSE)
+}))
+conflict_gsm <- if (is.null(conflict)) character(0) else unlist(strsplit(conflict$gsm, "; "))
+write.csv(if (is.null(conflict)) data.frame() else conflict,
+          file.path(DIRS$tables, "control_identity_conflicts.csv"), row.names = FALSE)
+record_number("07", "identity_conflicts", length(conflict_gsm),
+              "liver samples that share a genotype with another sample of the same cohort but not its annotation")
+if (length(conflict_gsm)) {
+  log_decision("07", sprintf("identity conflicts: %s", paste(conflict$gsm, collapse = " | ")),
+               sprintf("same genotype, different sex, diagnosis or age (> %g years) in one cohort; annotation cannot be trusted",
+                       PARAMS$identity_age_tol))
+}
+
+# Exclusions at sample level: quality control (step 04), tissue and identity (above).
 final$exclude_reason <- ifelse(liver$excluded_qc, liver$exclude_reason,
-                        ifelse(final$gsm %in% not_liver, "not liver-like", ""))
+                        ifelse(final$gsm %in% not_liver, "not liver-like",
+                        ifelse(final$gsm %in% conflict_gsm, "identity conflict", "")))
 
 # Cross-sectional set: usable, not taken after surgery, one sample per person.
 # If a person has several candidates, the discovery sample is kept, then a

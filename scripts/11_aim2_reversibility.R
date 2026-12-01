@@ -1,5 +1,5 @@
 # =============================================================================
-# scripts/10_funnel.R  -  Aim 1 -> Aim 2 funnel: do the MASLD CpGs recover after surgery?
+# scripts/11_aim2_reversibility.R  -  Aim 1 -> Aim 2 funnel: do the MASLD CpGs recover after surgery?
 #
 #   candidates -> replicated -> with a disease gap before surgery
 #              -> reversible / partial / persistent / undetermined
@@ -10,14 +10,18 @@
 #       recovered fraction = shift / gap, with a bootstrap interval (pairs and controls)
 #   The main readout is the set level: one score per biopsy over all passed CpGs
 #   with a gap, and one paired test. 
+#   Summary per design (aim2_summary) and the main CpGs with their class (aim2_cpgs_main).
 # =============================================================================
 
 source("config.R")
-t0 <- step_start("10", "reversibility funnel and comparison of the Aim 1 designs")
-for (f in c("aim1_hits.rds", "aim1_stats.rds", "samples_final.rds", "cell_fractions.rds", "qc_repl_liver.rds")) {
-  assert_file(file.path(DIRS$interim, f), "steps 04, 07, 08 and 09")
+t0 <- step_start("11", "Aim 2: reversibility after bariatric surgery")
+for (f in c("aim1_hits.rds", "aim1_stats.rds", "aim1_results.rds", "samples_final.rds", "cell_fractions.rds",
+            "qc_repl_liver.rds")) {
+  assert_file(file.path(DIRS$interim, f), "steps 04, 07-10")
 }
 aim1 <- readRDS(file.path(DIRS$interim, "aim1_hits.rds"))
+res1 <- readRDS(file.path(DIRS$interim, "aim1_results.rds"))
+main <- PARAMS$aim1_main
 cpgs <- readRDS(file.path(DIRS$interim, "aim1_stats.rds"))$cpgs
 final <- readRDS(file.path(DIRS$interim, "samples_final.rds"))
 fractions <- readRDS(file.path(DIRS$interim, "cell_fractions.rds"))
@@ -34,8 +38,8 @@ ctrl_gsm <- usable$gsm[usable$cohort == "replication" & usable$use_cross_section
 assert_that(all(c(pre_gsm, post_gsm, ctrl_gsm) %in% colnames(beta)), "Paired or control samples missing from qc_repl_liver.rds.")
 assert_that(!length(intersect(ctrl_gsm, c(pre_gsm, post_gsm))), "A control is also part of a biopsy pair.")
 message(sprintf("%d biopsy pairs, %d lean HEPADIP controls.", length(ids), length(ctrl_gsm)))
-record_number("10", "pairs_used", length(ids), "genotype-confirmed biopsy pairs used for reversibility")
-record_number("10", "controls_used", length(ctrl_gsm), "lean HEPADIP controls defining the healthy level")
+record_number("11", "pairs_used", length(ids), "genotype-confirmed biopsy pairs used for reversibility")
+record_number("11", "controls_used", length(ctrl_gsm), "lean HEPADIP controls defining the healthy level")
 B <- function(rows, cols) beta[rows, cols, drop = FALSE]
 
 # ---- Reversibility of every candidate, once per CpG -----------------------------------------------
@@ -88,13 +92,13 @@ print(comparison[, c("model", "design", "exposure", "candidates", "passed", "wit
                      "set_recovered_fraction", "set_recovered_lo", "set_recovered_hi", "set_change_p")], row.names = FALSE)
 for (i in seq_len(nrow(comparison))) {
   cm <- comparison[i, ]
-  record_number("10", sprintf("funnel_%s_%s_%s", cm$design, cm$exposure, cm$model),
+  record_number("11", sprintf("funnel_%s_%s_%s", cm$design, cm$exposure, cm$model),
                 sprintf("%s candidates -> %d passed -> %d with gap -> %d reversible, %d partial, %d persistent, %d undetermined; set recovered fraction %s [%s, %s]",
                         cm$candidates, cm$passed, cm$with_gap, cm$reversible, cm$partial, cm$persistent,
                         cm$undetermined, cm$set_recovered_fraction, cm$set_recovered_lo, cm$set_recovered_hi),
                 cm$label)
   if (cm$passed == 0) {
-    log_decision("10", sprintf("design %s (%s, %s): the funnel is empty after replication", cm$design, cm$exposure, cm$model),
+    log_decision("11", sprintf("design %s (%s, %s): the funnel is empty after replication", cm$design, cm$exposure, cm$model),
                  "no CpG passed the replication / consistency check; this combination gives Aims 2-3 nothing")
   }
 }
@@ -141,7 +145,7 @@ print(comp_funnel[, c("exposure", "adjustment", "fraction", "replicated", "gap",
                       "class")], row.names = FALSE)
 for (i in which(comp_funnel$replicated)) {
   cf <- comp_funnel[i, ]
-  record_number("10", sprintf("composition_%s_%s_%s", cf$fraction, cf$exposure, cf$adjustment),
+  record_number("11", sprintf("composition_%s_%s_%s", cf$fraction, cf$exposure, cf$adjustment),
                 sprintf("replicated; shift after surgery %.3f (p = %.2g), after minus controls %.3f; %s",
                         cf$shift, cf$shift_p, cf$post_minus_ctrl, cf$class),
                 "cell fraction associated with the exposure in both cohorts, and its recovery after surgery")
@@ -159,10 +163,47 @@ if (nrow(per_cpg)) {
   cand$rank <- ave(seq_len(nrow(cand)), cand$model, cand$design, cand$exposure, FUN = seq_along)
 }
 write.csv(cand, file.path(DIRS$tables, "aim3_candidates.csv"), row.names = FALSE)
+
+# ---- Aim 2 summary and the main CpGs ------------------------------------------------------------------
+# Neither design used the 22 operated people to select CpGs, so the recovered
+# fractions are free of regression to the mean.
+cmp <- comparison
+cmp$role <- design_role(cmp$design, cmp$model, main)
+cmp$funnel <- sprintf("%d -> %d -> %d -> %d", cmp$candidates, cmp$passed, cmp$with_gap, cmp$persistent)
+cmp$set_recovery <- ifelse(is.na(cmp$set_recovered_fraction), "",
+                           sprintf("%.2f [%.2f; %.2f]", cmp$set_recovered_fraction, cmp$set_recovered_lo, cmp$set_recovered_hi))
+aim2_summary <- cmp[order(match(cmp$role, ROLE_ORDER), cmp$exposure, cmp$design),
+                    c("role", "model", "design", "exposure", "candidates", "passed", "with_gap", "reversible", "partial",
+                      "persistent", "undetermined", "funnel", "median_recovered_fraction_cpg", "set_recovery",
+                      "set_change_p")]
+rownames(aim2_summary) <- NULL
+write.csv(aim2_summary, file.path(DIRS$tables, "aim2_summary.csv"), row.names = FALSE)
+md <- aim2_summary[, c("role", "model", "design", "exposure", "funnel", "set_recovery", "set_change_p")]
+md$funnel <- gsub("->", "→", md$funnel)
+names(md) <- c("Role", "Model", "Design", "Exposure", "Candidates → replicated → gap → persistent",
+               "Set-level recovery [95% CI]", "Paired p")
+write_md_table(md, file.path(DIRS$tables, "aim2_summary.md"))
+print(aim2_summary[, c("role", "design", "exposure", "funnel", "set_recovery", "set_change_p")], row.names = FALSE)
+
+# The CpGs of the Aim 1 result (step 10) with their reversibility.
+m2 <- per_cpg[per_cpg$model == main$model & per_cpg$design == main$design & per_cpg$passed,
+              c("exposure", "cpg", "ctrl_mean", "pre_mean", "post_mean", "gap", "shift", "shift_lo", "shift_hi", "shift_p",
+                "frac", "frac_lo", "frac_hi", "class")]
+m1 <- res1$main_cpgs[, c("exposure", "cpg", "gene", "direction", "assoc_coef", "eqtm_replicated_gene")]
+cpgs_main <- merge(m1, m2, by = c("exposure", "cpg"), sort = FALSE)
+cpgs_main <- cpgs_main[order(cpgs_main$exposure, cpgs_main$class != "persistent", cpgs_main$frac_hi), ]
+rownames(cpgs_main) <- NULL
+write.csv(cpgs_main, file.path(DIRS$tables, "aim2_cpgs_main.csv"), row.names = FALSE)
+for (ex in unique(cpgs_main$exposure)) {
+  m <- cpgs_main[cpgs_main$exposure == ex, ]
+  record_number("11", paste0("main_cpgs_persistent_", ex), sum(m$class == "persistent"),
+                sprintf("persistent CpGs of the main result; %d of them with a methylation-expression link in both cohorts",
+                        sum(m$class == "persistent" & m$eqtm_replicated_gene != "")))
+}
 saveRDS(list(per_cpg = per_cpg, comparison = comparison, funnel = funnel, set_level = set_level,
              composition = comp_funnel, composition_association = comp,
              samples = list(pre = pre_gsm, post = post_gsm, ctrl = ctrl_gsm)),
-        file.path(DIRS$interim, "funnel_results.rds"))
+        file.path(DIRS$interim, "aim2_results.rds"))
 saveRDS(list(candidates = cand, set_level = set_level, composition = comp_funnel),
         file.path(DIRS$interim, "aim3_candidates.rds"))
-step_end("10", t0)
+step_end("11", t0)

@@ -1,5 +1,5 @@
 # =============================================================================
-# scripts/11_aim1_results.R  -  Aim 1 result, and why the model without BMI works
+# scripts/10_aim1_results.R  -  Aim 1 result, and why the model without BMI works
 #
 #   1. Summary: every design, exposure and model with its role (main result:
 #      design C with model no_bmi).
@@ -13,20 +13,18 @@
 #        E5  adding BMI keeps most of the effect, with the same sign
 #        E6  obesity and age sensitivity of the CpGs in people without MASLD
 #        E7  promoter methylation goes with lower expression (positive control)
-#        E8  no recovery after surgery, without regression to the mean
 #   4. CpGs and genes of the main result.
 # =============================================================================
 
 source("config.R")
-t0 <- step_start("11", "Aim 1 result and why the model without BMI works")
-require_packages("limma", "step 11")
-for (f in c("aim1_hits.rds", "aim1_stats.rds", "funnel_results.rds", "annotation_450k.rds", "samples_final.rds",
+t0 <- step_start("10", "Aim 1 result and why the model without BMI works")
+require_packages("limma", "step 10")
+for (f in c("aim1_hits.rds", "aim1_stats.rds", "annotation_450k.rds", "samples_final.rds",
             "cell_fractions.rds", "qc_disc_liver.rds", "qc_repl_liver.rds", "expr_liver.rds")) {
-  assert_file(file.path(DIRS$interim, f), "steps 04-10")
+  assert_file(file.path(DIRS$interim, f), "steps 04-09")
 }
 aim1 <- readRDS(file.path(DIRS$interim, "aim1_hits.rds"))
 stats <- readRDS(file.path(DIRS$interim, "aim1_stats.rds"))
-fr <- readRDS(file.path(DIRS$interim, "funnel_results.rds"))
 anno <- readRDS(file.path(DIRS$interim, "annotation_450k.rds"))
 final <- readRDS(file.path(DIRS$interim, "samples_final.rds"))
 fractions <- readRDS(file.path(DIRS$interim, "cell_fractions.rds"))
@@ -40,34 +38,27 @@ ref_model <- setdiff(names(PARAMS$aim1_models), main$model)[1]
 exposures <- PARAMS$aim1_exposures
 key <- function(set, ex, mo) paste(set, ex, mo, sep = ":")
 
-main_cpg <- fr$per_cpg[fr$per_cpg$model == main$model & fr$per_cpg$design == main$design & fr$per_cpg$passed, ]
 main_hits <- aim1$hits[aim1$hits$model == main$model & aim1$hits$design == main$design, ]
+main_cpg <- main_hits[main_hits$passed, ]
+main_cpg$assoc_coef <- main_cpg$coef
 assert_that(nrow(main_cpg) > 0, "The main result (design ", main$design, ", model ", main$model, ") has no CpGs.")
 
 # ---- 1. Summary -------------------------------------------------------------------------------------
-cmp <- merge(fr$comparison, aim1$designs[, c("model", "design", "exposure", "n_samples", "replicated_nominal",
-                                             "nominal_expected_by_chance")],
-             by = c("model", "design", "exposure"), sort = FALSE)
-is_meta <- vapply(cmp$design, function(d) AIM1_DESIGNS[[d]]$type == "meta", logical(1))
-cmp$role <- ifelse(cmp$model != main$model, "reference (pre-specified, null)",
-            ifelse(cmp$design == main$design, "main result",
-            ifelse(is_meta, "support (meta-analysis)", "support")))
-cmp$funnel <- sprintf("%d -> %d -> %d -> %d", cmp$candidates, cmp$passed, cmp$with_gap, cmp$persistent)
-cmp$set_recovery <- ifelse(is.na(cmp$set_recovered_fraction), "",
-                           sprintf("%.2f [%.2f; %.2f]", cmp$set_recovered_fraction, cmp$set_recovered_lo, cmp$set_recovered_hi))
-roles <- c("main result", "support (meta-analysis)", "support", "reference (pre-specified, null)")
-summary_tab <- cmp[order(match(cmp$role, roles), cmp$exposure, cmp$design),
-                   c("role", "model", "design", "exposure", "label", "n_samples", "lambda_selection", "candidates",
-                     "replicated_nominal", "nominal_expected_by_chance", "passed", "with_gap", "reversible", "partial",
-                     "persistent", "undetermined", "funnel", "set_recovery", "set_change_p")]
+cmp <- aim1$designs
+cmp$role <- design_role(cmp$design, cmp$model, main)
+cmp$funnel <- sprintf("%d -> %d", cmp$candidates, cmp$passed)
+summary_tab <- cmp[order(match(cmp$role, ROLE_ORDER), cmp$exposure, cmp$design),
+                   c("role", "model", "design", "exposure", "label", "n_samples", "lambda_selection", "hits_fdr",
+                     "candidates", "replicated_nominal", "nominal_expected_by_chance", "passed", "funnel")]
 rownames(summary_tab) <- NULL
 write.csv(summary_tab, file.path(DIRS$tables, "aim1_summary.csv"), row.names = FALSE)
-md <- summary_tab[, c("role", "model", "design", "exposure", "n_samples", "lambda_selection", "funnel", "set_recovery")]
+md <- summary_tab[, c("role", "model", "design", "exposure", "n_samples", "lambda_selection", "funnel",
+                      "replicated_nominal", "nominal_expected_by_chance")]
 md$funnel <- gsub("->", "→", md$funnel)
-names(md) <- c("Role", "Model", "Design", "Exposure", "n", "λ", "Candidates → replicated → gap → persistent",
-               "Set-level recovery [95% CI]")
+names(md) <- c("Role", "Model", "Design", "Exposure", "n", "λ", "Candidates → replicated",
+               "Same sign, p < 0.05", "Expected by chance")
 write_md_table(md, file.path(DIRS$tables, "aim1_summary.md"))
-print(summary_tab[, c("role", "design", "exposure", "lambda_selection", "funnel", "set_recovery")], row.names = FALSE)
+print(summary_tab[, c("role", "design", "exposure", "lambda_selection", "funnel")], row.names = FALSE)
 
 # ---- 2. Inputs of the evidence -------------------------------------------------------------------------
 # Effect kept when SVs or BMI are added to no_bmi, in the discovery set of the main design.
@@ -126,7 +117,6 @@ if (nrow(gp)) {
   per_cpg_text <- function(v) as.vector(tapply(as.character(v), main_cpg$cpg,
                                                function(x) paste(sort(unique(x)), collapse = ";"))[w$cpg])
   w$exposure <- per_cpg_text(main_cpg$exposure)
-  w$class <- per_cpg_text(main_cpg$class)
   w <- signif_df(w[order(!w$replicated, w$p.replication), ], 3)
   rownames(w) <- NULL
 }
@@ -213,8 +203,7 @@ if (nrow(w)) {
               nas = "both exposures pooled"),
          "the expected pattern (promoter methylation with lower expression): the CpGs behave like regulatory marks")
   add_ev("E7", "CpG-gene links replicated in both cohorts", "pairs with HEPADIP FDR < 0.05, GSE61256 p < 0.05 and the same sign",
-         list(masld = sprintf("%d of %d pairs; %d at persistent CpGs", sum(w$replicated), nrow(w),
-                              sum(w$replicated & grepl("persistent", w$class))), nas = "both exposures pooled"),
+         list(masld = sprintf("%d of %d pairs", sum(w$replicated), nrow(w)), nas = "both exposures pooled"),
          "coherent across cohorts; first candidates for Aim 3")
 } else {
   add_ev("E7", "Methylation vs expression of the annotated gene", "CpG-gene pairs",
@@ -222,18 +211,6 @@ if (nrow(w)) {
          "check not possible")
 }
 
-recovery <- function(dn) per_ex(function(ex) {
-  r <- cmp[cmp$model == main$model & cmp$design == dn & cmp$exposure == ex, ]
-  if (nrow(r) && r$set_recovery != "") sprintf("%s, p = %s", r$set_recovery, signif(r$set_change_p, 2)) else NA_character_
-})
-add_ev("E8", sprintf("Set-level recovery after surgery, design %s (selection without the Aim 2 biopsies)", main$design),
-       "recovered fraction of the gap [95% CI], paired p", recovery(main$design),
-       "no recovery toward the control level; regression to the mean cannot act here")
-for (dn in setdiff(names(AIM1_DESIGNS), main$design)) {
-  add_ev("E8", sprintf("Set-level recovery, design %s (%s)", dn, AIM1_DESIGNS[[dn]]$label),
-         "recovered fraction of the gap [95% CI], paired p", recovery(dn),
-         "the same with the larger CpG set of the meta-analysis")
-}
 evidence <- bind_rows_df(ev)
 write.csv(evidence, file.path(DIRS$tables, "aim1_nobmi_evidence.csv"), row.names = FALSE)
 write_md_table(setNames(evidence, c("", "Check", "Statistic", "MASLD", "NAS", "Reading")),
@@ -250,16 +227,13 @@ a <- anno[match(main_cpg$cpg, anno$Name), ]
 out <- data.frame(main_cpg[, c("exposure", "cpg")], gene = genes_of(main_cpg$cpg), chr = a$chr, pos = a$pos,
                   island = column_or_na(a, "Relation_to_Island"),
                   direction = ifelse(main_cpg$assoc_coef > 0, "higher with disease", "lower with disease"),
-                  main_cpg[, c("assoc_coef", "ctrl_mean", "pre_mean", "post_mean", "gap", "shift", "shift_p",
-                               "frac", "frac_lo", "frac_hi")], class = as.character(main_cpg$class))
-out <- merge(out, main_hits[, c("exposure", "cpg", "p", "rep_coef", "rep_p", "rep_fdr_within_hits")],
-             by = c("exposure", "cpg"), all.x = TRUE, sort = FALSE)
+                  main_cpg[, c("assoc_coef", "p", "rep_coef", "rep_p", "rep_fdr_within_hits")])
 out <- merge(out, retain[, c("exposure", "cpg", "ratio_sv", "ratio_bmi")], by = c("exposure", "cpg"), all.x = TRUE, sort = FALSE)
 names(out)[names(out) == "p"] <- "disc_p"
 out$p_bmi_non_masld <- unname(p_bmi[out$cpg])
 out$p_age_non_masld <- unname(p_age[out$cpg])
 out$eqtm_replicated_gene <- vapply(out$cpg, function(cg) paste(w$gene[w$cpg == cg & w$replicated], collapse = ";"), "")
-out <- signif_df(out[order(out$exposure, out$class != "persistent", out$disc_p), ], 4, skip = "pos")
+out <- signif_df(out[order(out$exposure, out$disc_p), ], 4, skip = "pos")
 rownames(out) <- NULL
 write.csv(out, file.path(DIRS$tables, "aim1_cpgs_main.csv"), row.names = FALSE)
 
@@ -268,19 +242,19 @@ g <- g[rep(seq_len(nrow(g)), lengths(strsplit(g$gene, ";"))), ]
 g$gene1 <- unlist(strsplit(out$gene[out$gene != ""], ";"))
 genes <- bind_rows_df(lapply(split(g, paste(g$exposure, g$gene1)), function(d) data.frame(
   exposure = d$exposure[1], gene = d$gene1[1], n_cpgs = nrow(d), n_higher = sum(d$assoc_coef > 0),
-  n_lower = sum(d$assoc_coef < 0), n_persistent = sum(d$class == "persistent"),
+  n_lower = sum(d$assoc_coef < 0),
   eqtm_replicated = any(d$eqtm_replicated_gene != ""), cpgs = paste(d$cpg, collapse = ";"))))
 if (nrow(genes)) genes <- genes[order(genes$exposure, -genes$n_cpgs, genes$gene), ]
 write.csv(genes, file.path(DIRS$tables, "aim1_genes_main.csv"), row.names = FALSE)
 for (ex in exposures) {
   m <- out[out$exposure == ex, ]
-  record_number("11", paste0("main_cpgs_", ex), nrow(m),
-                sprintf("CpGs of the main result (design %s, model %s): %d higher, %d lower with disease, %d persistent",
-                        main$design, main$model, sum(m$assoc_coef > 0), sum(m$assoc_coef < 0), sum(m$class == "persistent")))
+  record_number("10", paste0("main_cpgs_", ex), nrow(m),
+                sprintf("CpGs of the main result (design %s, model %s): %d higher, %d lower with disease",
+                        main$design, main$model, sum(m$assoc_coef > 0), sum(m$assoc_coef < 0)))
 }
 
 saveRDS(list(summary = summary_tab, evidence = evidence, retain = retain, eqtm = eqtm, eqtm_wide = w,
              p_bmi = p_bmi, p_age = p_age, n_ref = nrow(ref_set), main_cpgs = out, genes = genes,
              ladder = ladder, colli = colli, beta_main = beta_main),
         file.path(DIRS$interim, "aim1_results.rds"))
-step_end("11", t0)
+step_end("10", t0)

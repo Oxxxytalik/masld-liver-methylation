@@ -4,7 +4,7 @@
 #   fig_funnel          CpGs left at each stage, per design and model
 #   fig_concordance     effects of the main design in the two cohorts
 #   fig_nobmi_evidence  a ladder, b effect kept with SVs or BMI, c BMI and age
-#                       sensitivity, d promoter control (checks E2-E7 of step 11)
+#                       sensitivity, d promoter control (checks E2-E7 of step 10)
 #   fig_composition     hepatocyte and immune fractions by group, before and after surgery
 #   fig_set_score       one score per biopsy over the main CpGs
 #   fig_set_level       recovered fraction of the gap per design (forest plot)
@@ -14,11 +14,11 @@
 
 source("config.R")
 t0 <- step_start("12", "figures of the Aim 1 funnel and of the model without BMI")
-for (f in c("aim1_hits.rds", "funnel_results.rds", "aim1_results.rds", "samples_final.rds", "cell_fractions.rds")) {
+for (f in c("aim1_hits.rds", "aim2_results.rds", "aim1_results.rds", "samples_final.rds", "cell_fractions.rds")) {
   assert_file(file.path(DIRS$interim, f), "steps 07-11")
 }
 aim1 <- readRDS(file.path(DIRS$interim, "aim1_hits.rds"))
-fr <- readRDS(file.path(DIRS$interim, "funnel_results.rds"))
+fr <- readRDS(file.path(DIRS$interim, "aim2_results.rds"))
 res <- readRDS(file.path(DIRS$interim, "aim1_results.rds"))
 final <- readRDS(file.path(DIRS$interim, "samples_final.rds"))
 fractions <- readRDS(file.path(DIRS$interim, "cell_fractions.rds"))
@@ -242,7 +242,7 @@ guide <- c(
   "| fig_set_level.png | 12 | Recovered fraction of the set per design with 95% interval: no recovery toward the control level |",
   "| fig_eqtm.png | 12 | Methylation of the main CpGs goes with expression of their genes in both cohorts |",
   "",
-  "Tables: aim1_summary.csv (step 11) gives the funnel per design; aim1_nobmi_evidence.csv (step 11) the checks E1-E8 behind fig_nobmi_evidence.")
+  "Tables: aim1_summary and aim1_nobmi_evidence (step 10: replication and the checks E1-E7 behind fig_nobmi_evidence); aim2_summary and aim2_cpgs_main (step 11: reversibility).")
 writeLines(guide, file.path(DIRS$figures, "figure_guide.md"), useBytes = TRUE)
 
 step_end("12", t0)
